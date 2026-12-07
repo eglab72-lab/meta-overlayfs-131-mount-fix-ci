@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-
 # Reproducible ARM64 build of the patched official meta-overlayfs v1.3.1.
 # This script builds only; it does NOT install anything on a connected device.
 
@@ -26,7 +25,6 @@ if [[ -e "$WORKDIR" ]]; then
   echo "Choose a new path or remove that directory yourself." >&2
   exit 1
 fi
-
 mkdir -p "$(dirname "$WORKDIR")"
 WORKDIR="$(cd "$(dirname "$WORKDIR")" && pwd)/$(basename "$WORKDIR")"
 git clone --no-checkout "$REPO_URL" "$WORKDIR"
@@ -43,16 +41,22 @@ ACTUAL_COMMIT="$(git rev-parse HEAD)"
 echo "Pinned source commit: $ACTUAL_COMMIT"
 echo "src/mount.rs first 12 lines:"
 nl -ba src/mount.rs | sed -n '1,12p'
+echo "src/mount.rs target context (showing invisible whitespace):"
+sed -n '34,58l' src/mount.rs
+echo "Patch target context (showing invisible whitespace):"
+sed -n '5,43l' "$PATCH_FILE"
 echo "Source and patch SHA256:"
 sha256sum src/mount.rs "$PATCH_FILE"
-echo "Checking patch against the clean pinned source..."
-git apply --verbose --check "$PATCH_FILE"
-echo "Applying patch..."
-git apply --verbose "$PATCH_FILE"
 
-# Apply rustfmt to the patched source before compiling. The pinned upstream
-# tree is clean; this formats the edited Rust file and prevents a formatting
-# check from aborting on hand-written patch line wrapping.
+echo "Checking patch against the clean pinned source (whitespace-tolerant context)..."
+# The patch's hunk line counts are internally consistent. Ignore whitespace
+# differences in CONTEXT lines only; changed Rust lines remain exact.
+git apply --verbose --check --ignore-whitespace --recount "$PATCH_FILE"
+
+echo "Applying patch..."
+git apply --verbose --ignore-whitespace --recount "$PATCH_FILE"
+
+# Apply rustfmt to the patched source before compiling.
 cargo fmt --all
 git diff --check
 cargo ndk -t arm64-v8a check
@@ -65,7 +69,6 @@ X86_64_BIN="target/x86_64-linux-android/release/meta-overlayfs"
 [[ -s "$ARM64_BIN" ]] || { echo "ERROR: ARM64 binary missing: $ARM64_BIN" >&2; exit 1; }
 [[ -s "$X86_64_BIN" ]] || { echo "ERROR: x86_64 binary missing: $X86_64_BIN" >&2; exit 1; }
 
-# Verify ELF architecture, not merely file existence.
 readelf -h "$ARM64_BIN" | grep -Eq 'Machine:.*AArch64' || {
   echo "ERROR: ARM64 output is not an AArch64 ELF binary" >&2; exit 1;
 }
@@ -76,12 +79,10 @@ readelf -h "$X86_64_BIN" | grep -Eq 'Machine:.*Advanced Micro Devices X86-64' ||
 STAGE="$WORKDIR/target/patched-module"
 mkdir -p "$STAGE"
 cp -a metamodule/. "$STAGE/"
-# Match the official build output permissions for lifecycle/install scripts.
 find "$STAGE" -maxdepth 1 -type f -name '*.sh' -exec chmod 0755 {} +
 install -m 0755 "$ARM64_BIN" "$STAGE/meta-overlayfs-aarch64"
 install -m 0755 "$X86_64_BIN" "$STAGE/meta-overlayfs-x86_64"
 
-# Validate required module metadata and install scripts before packaging.
 for required in module.prop customize.sh metamount.sh metauninstall.sh post-mount.sh \
                 meta-overlayfs-aarch64 meta-overlayfs-x86_64; do
   [[ -s "$STAGE/$required" ]] || {
@@ -90,14 +91,11 @@ for required in module.prop customize.sh metamount.sh metauninstall.sh post-moun
   }
 done
 
-# Include both binaries, matching the official release package layout.
 OUT="$WORKDIR/target/meta-overlayfs-v1.3.1-arm64-patched.zip"
 (
   cd "$STAGE"
   zip -qr "$OUT" .
 )
-
-# Verify the finished archive and ensure required files are present.
 unzip -t "$OUT" >/dev/null
 for required in module.prop customize.sh metamount.sh metauninstall.sh post-mount.sh \
                 meta-overlayfs-aarch64 meta-overlayfs-x86_64; do
