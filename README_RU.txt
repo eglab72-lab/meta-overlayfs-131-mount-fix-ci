@@ -1,4 +1,4 @@
-META OVERLAYFS 1.3.1 — исправление обработки дочерних mountpoints
+META OVERLAYFS 1.3.1 — CI-пакет v7 (исправление mountpoints + Node.js 24)
 
 База: официальный src/mount.rs коммита 7143eb7 (релиз v1.3.1).
 
@@ -33,7 +33,7 @@ META OVERLAYFS 1.3.1 — исправление обработки дочерн�
 Исходный release ZIP не содержит Rust-код, а в текущей рабочей среде отсутствуют
 cargo/rustc/Android NDK и доступ контейнера к GitHub. Поэтому здесь пока выполнена
 проверка структуры diff/архива и ревизия исходника по официальному raw-файлу;
-компиляция и тест на устройстве не заявляются как выполненные.
+компиляция и тест на устройстве не заявляются как выполненные. Этот v7 ZIP — обновлённый исходный CI-пакет, а не собранный install ZIP с Android-бинарниками.
 
 ДОПОЛНИТЕЛЬНО: СБОРКА ЧЕРЕЗ GITHUB ACTIONS
 - В архив добавлен .github/workflows/build.yml.
@@ -41,6 +41,8 @@ cargo/rustc/Android NDK и доступ контейнера к GitHub. Поэт
   именно в корне репозитория (путь .github/workflows/build.yml), рядом с build_arm64.sh и mount.rs.patch.
   Затем открой Actions и вручную запусти workflow
   "Build patched Meta OverlayFS 1.3.1".
+- Для Node.js 24 обновлены actions/checkout до v5 и android-actions/setup-android до v4.
+- Перед применением патча workflow печатает точный commit, первые 12 строк src/mount.rs и SHA256 исходника/патча; затем выполняет git apply --verbose --check.
 - Workflow устанавливает Rust/rustfmt, Android SDK, явно устанавливает NDK 27.2.12479018
   и задаёт ANDROID_NDK_HOME, затем устанавливает cargo-ndk и запускает build_arm64.sh.
   NDK закреплён по версии, чтобы сборка не зависела от автоматически выбранного latest NDK.
