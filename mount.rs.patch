@@ -1,9 +1,9 @@
 --- a/src/mount.rs
 +++ b/src/mount.rs
-@@ -3 +3 @@
+@@ -4 +4 @@
 -use anyhow::{Context, Result, bail};
 +use anyhow::{Context, Result};
-@@ -35,21 +35,28 @@ pub fn mount_overlayfs(
+@@ -36,21 +36,28 @@ pub fn mount_overlayfs(
      let workdir = workdir
          .filter(|wd| wd.exists())
          .map(|e| e.display().to_string());
@@ -147,4 +147,4 @@
 +                });
 +            }
          }
-
+*** End Patch
