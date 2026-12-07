@@ -1,0 +1,150 @@
+--- a/src/mount.rs
++++ b/src/mount.rs
+@@ -3 +3 @@
+-use anyhow::{Context, Result, bail};
++use anyhow::{Context, Result};
+@@ -36,21 +36,28 @@ pub fn mount_overlayfs(
+     let workdir = workdir
+         .filter(|wd| wd.exists())
+         .map(|e| e.display().to_string());
+     let result = (|| {
+-        let fs = fsopen("overlay", FsOpenFlags::FSOPEN_CLOEXEC)?;
++        let fs = fsopen("overlay", FsOpenFlags::FSOPEN_CLOEXEC)
++            .context("fsopen(overlay) failed")?;
+         let fs = fs.as_fd();
+-        fsconfig_set_string(fs, "lowerdir", &lowerdir_config)?;
++        fsconfig_set_string(fs, "lowerdir", &lowerdir_config)
++            .context("fsconfig lowerdir failed")?;
+         if let (Some(upperdir), Some(workdir)) = (&upperdir, &workdir) {
+-            fsconfig_set_string(fs, "upperdir", upperdir)?;
+-            fsconfig_set_string(fs, "workdir", workdir)?;
++            fsconfig_set_string(fs, "upperdir", upperdir)
++                .context("fsconfig upperdir failed")?;
++            fsconfig_set_string(fs, "workdir", workdir)
++                .context("fsconfig workdir failed")?;
+         }
+-        fsconfig_set_string(fs, "source", KSU_OVERLAY_SOURCE)?;
+-        fsconfig_create(fs)?;
+-        let mount = fsmount(fs, FsMountFlags::FSMOUNT_CLOEXEC, MountAttrFlags::empty())?;
++        fsconfig_set_string(fs, "source", KSU_OVERLAY_SOURCE)
++            .context("fsconfig source failed")?;
++        fsconfig_create(fs).context("fsconfig_create failed")?;
++        let mount = fsmount(fs, FsMountFlags::FSMOUNT_CLOEXEC, MountAttrFlags::empty())
++            .context("fsmount failed")?;
+         move_mount(
+             mount.as_fd(),
+             "",
+             CWD,
+             dest.as_ref(),
+             MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH,
+-        )
++        )
++        .with_context(|| format!("move_mount for overlay target {} failed", dest.as_ref().display()))
+@@ -63,7 +70,8 @@ pub fn mount_overlayfs(
+         mount(
+             KSU_OVERLAY_SOURCE,
+             dest.as_ref(),
+             "overlay",
+             MountFlags::empty(),
+             data,
+-        )?;
++        )
++        .with_context(|| format!("legacy mount(overlay) fallback failed for {}", dest.as_ref().display()))?;
+@@ -79,16 +86,18 @@ pub fn bind_mount(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<()> {
+     let tree = open_tree(
+         CWD,
+         from.as_ref(),
+         OpenTreeFlags::OPEN_TREE_CLOEXEC
+             | OpenTreeFlags::OPEN_TREE_CLONE
+             | OpenTreeFlags::AT_RECURSIVE,
+-    )?;
++    )
++    .with_context(|| format!("open_tree failed for source {}", from.as_ref().display()))?;
+     move_mount(
+         tree.as_fd(),
+         "",
+         CWD,
+         to.as_ref(),
+         MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH,
+-    )?;
++    )
++    .with_context(|| format!("move_mount failed: {} -> {}", from.as_ref().display(), to.as_ref().display()))?;
+     Ok(())
+ }
+@@ -100 +109 @@ fn mount_overlay_child(
+-) -> Result<()> {
++) -> Result<bool> {
+@@ -105 +114,2 @@ fn mount_overlay_child(
+-        return bind_mount(stock_root, mount_point);
++        bind_mount(stock_root, mount_point)?;
++        return Ok(true);
+@@ -108 +118 @@ fn mount_overlay_child(
+-        return Ok(());
++        return Ok(false);
+@@ -118 +128 @@ fn mount_overlay_child(
+-            return Ok(());
++            return Ok(false);
+@@ -122 +132 @@ fn mount_overlay_child(
+-        return Ok(());
++        return Ok(false);
+@@ -129 +139 @@ fn mount_overlay_child(
+-    Ok(())
++    Ok(true)
+@@ -141,3 +151,4 @@ pub fn mount_overlay(
+-    let mounts = Process::myself()?
++    let root_path = Path::new(root);
++    let mounts = Process::myself()?
+         .mountinfo()
+         .with_context(|| "get mountinfo")?;
+@@ -147,3 +158,1 @@ pub fn mount_overlay(
+-        .filter(|m| {
+-            m.mount_point.starts_with(root) && !Path::new(&root).starts_with(&m.mount_point)
+-        })
++        .filter(|m| matches!(m.mount_point.strip_prefix(root_path), Ok(rel) if !rel.as_os_str().is_empty()))
+@@ -155,2 +163,4 @@ pub fn mount_overlay(
+     mount_overlayfs(module_roots, root, upperdir, workdir, root)
+         .with_context(|| "mount overlayfs for root failed")?;
++    // Track mounts created here; remove deepest-first if a later child fails.
++    let mut mounted_children: Vec<String> = Vec::new();
+@@ -160,1 +171,5 @@ pub fn mount_overlay(
+-        let relative = mount_point.replacen(root, "", 1);
++        let relative_path = Path::new(mount_point)
++            .strip_prefix(root_path)
++            .with_context(|| format!("child mount {mount_point} is not below {root}"))?;
++        let relative_text = relative_path.to_str().context("child mount path is not valid UTF-8")?;
++        let relative = format!("/{relative_text}");
+@@ -165,5 +176,29 @@ pub fn mount_overlay(
+-        if let Err(e) = mount_overlay_child(mount_point, &relative, module_roots, &stock_root) {
+-            warn!("failed to mount overlay for child {mount_point}: {e:#}, revert");
+-            umount_dir(root).with_context(|| format!("failed to revert {root}"))?;
+-            bail!(e);
++        match mount_overlay_child(mount_point, &relative, module_roots, &stock_root) {
++            Ok(true) => mounted_children.push((*mount_point).to_string()),
++            Ok(false) => continue,
++            Err(e) => {
++                warn!("failed to mount overlay for child {mount_point}: {e:#}, reverting");
++                let mut cleanup_failures = Vec::new();
++                // Mountinfo iteration order is not a cleanup guarantee: unmount nested paths deepest-first.
++                mounted_children.sort_by_key(|child| {
++                    std::cmp::Reverse(Path::new(child).components().count())
++                });
++                for child in &mounted_children {
++                    if let Err(cleanup_error) = umount_dir(child) {
++                        cleanup_failures.push(format!("{child}: {cleanup_error:#}"));
++                    }
++                }
++                if !cleanup_failures.is_empty() {
++                    return Err(e).context(format!(
++                        "child mount failed at {mount_point}; cleanup failed [{}]; parent {root} deliberately left mounted",
++                        cleanup_failures.join("; ")
++                    ));
++                }
++                umount_dir(root).with_context(|| {
++                    format!("child mount failed at {mount_point}; children cleaned, but failed to revert {root}")
++                })?;
++                return Err(e).with_context(|| {
++                    format!("child mount failed at {mount_point}; parent overlay reverted")
++                });
++            }
+         }
+*** End Patch
