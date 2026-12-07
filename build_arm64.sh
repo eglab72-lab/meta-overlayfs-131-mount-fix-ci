@@ -39,8 +39,8 @@ ACTUAL_COMMIT="$(git rev-parse HEAD)"
 }
 
 # Refuse to patch an unexpected source revision.
-git apply --check "$PATCH_FILE"
-git apply "$PATCH_FILE"
+git apply --unidiff-zero --check "$PATCH_FILE"
+git apply --unidiff-zero "$PATCH_FILE"
 
 # Apply rustfmt to the patched source before compiling. The pinned upstream
 # tree is clean; this formats the edited Rust file and prevents a formatting
