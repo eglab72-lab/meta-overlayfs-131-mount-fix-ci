@@ -1,8 +1,5 @@
 --- a/src/mount.rs
 +++ b/src/mount.rs
-@@ -4 +4 @@
--use anyhow::{Context, Result, bail};
-+use anyhow::{Context, Result};
 @@ -36,21 +36,28 @@ pub fn mount_overlayfs(
      let workdir = workdir
          .filter(|wd| wd.exists())
