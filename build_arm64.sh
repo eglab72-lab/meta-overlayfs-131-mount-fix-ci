@@ -38,9 +38,17 @@ ACTUAL_COMMIT="$(git rev-parse HEAD)"
   exit 1
 }
 
-# Refuse to patch an unexpected source revision.
-git apply --recount --check "$PATCH_FILE"
-git apply --recount "$PATCH_FILE"
+# Refuse to patch an unexpected source revision. Emit exact source context and
+# hashes before checking, so a future mismatch is diagnosable from the CI log.
+echo "Pinned source commit: $ACTUAL_COMMIT"
+echo "src/mount.rs first 12 lines:"
+nl -ba src/mount.rs | sed -n '1,12p'
+echo "Source and patch SHA256:"
+sha256sum src/mount.rs "$PATCH_FILE"
+echo "Checking patch against the clean pinned source..."
+git apply --verbose --check "$PATCH_FILE"
+echo "Applying patch..."
+git apply --verbose "$PATCH_FILE"
 
 # Apply rustfmt to the patched source before compiling. The pinned upstream
 # tree is clean; this formats the edited Rust file and prevents a formatting
