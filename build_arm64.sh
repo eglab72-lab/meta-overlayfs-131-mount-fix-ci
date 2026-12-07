@@ -6,10 +6,12 @@ set -Eeuo pipefail
 
 REPO_URL="https://github.com/KernelSU-Modules-Repo/meta-overlayfs.git"
 PINNED_COMMIT="7143eb7"
-PATCH_FILE="$(cd "$(dirname "$0")" && pwd)/mount.rs.patch"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PATCH_FILE="$SCRIPT_DIR/mount.rs.patch"
+PATCH_PREPARER="$SCRIPT_DIR/prepare_patch.py"
 WORKDIR="${1:-$PWD/meta-overlayfs-1.3.1-build}"
 
-for cmd in git cargo cargo-ndk zip unzip readelf sha256sum; do
+for cmd in git cargo cargo-ndk zip unzip readelf sha256sum python3; do
   command -v "$cmd" >/dev/null 2>&1 || {
     echo "ERROR: required command not found: $cmd" >&2
     exit 1
@@ -18,6 +20,10 @@ done
 
 if [[ ! -f "$PATCH_FILE" ]]; then
   echo "ERROR: patch file not found: $PATCH_FILE" >&2
+  exit 1
+fi
+if [[ ! -f "$PATCH_PREPARER" ]]; then
+  echo "ERROR: patch validator not found: $PATCH_PREPARER" >&2
   exit 1
 fi
 
@@ -45,18 +51,46 @@ echo "src/mount.rs first 12 lines:"
 nl -ba src/mount.rs | sed -n '1,12p'
 echo "Source and patch SHA256:"
 sha256sum src/mount.rs "$PATCH_FILE"
+EXPECTED_SOURCE_SHA256="dc33f9dbecc6d689805d24280dfd8990515e19f6d25e41e7ecfde9d520e8167e"
+EXPECTED_PATCH_SHA256="9c4e4f7c12bf6c07762a4bc8447265dce9d39e228510e16e889ca7fd8fa73695"
+ACTUAL_SOURCE_SHA256="$(sha256sum src/mount.rs | awk '{print $1}')"
+ACTUAL_PATCH_SHA256="$(sha256sum "$PATCH_FILE" | awk '{print $1}')"
+[[ "$ACTUAL_SOURCE_SHA256" == "$EXPECTED_SOURCE_SHA256" ]] || {
+  echo "ERROR: pinned src/mount.rs content hash mismatch" >&2; exit 1;
+}
+[[ "$ACTUAL_PATCH_SHA256" == "$EXPECTED_PATCH_SHA256" ]] || {
+  echo "ERROR: mount.rs.patch content hash mismatch" >&2; exit 1;
+}
 echo "Checking patch format..."
 if grep -nE '^\*\*\* (Begin|End) Patch$' "$PATCH_FILE"; then
   echo "ERROR: editor-only patch markers found; mount.rs.patch must be Unified Diff." >&2
   exit 1
 fi
 
-# --recount recalculates hunk lengths from the actual diff body. It does not
-# relax context matching: every context line must still match the pinned file.
-echo "Checking patch against the clean pinned source (recounted Unified Diff)..."
-git apply --recount --verbose --check "$PATCH_FILE"
+# Normalize only line endings and trailing horizontal whitespace in this one
+# Rust source file. This is semantics-preserving and prevents invisible CRLF /
+# trailing-space differences from breaking exact Unified Diff matching.
+python3 - "$WORKDIR/src/mount.rs" <<'PY_NORMALIZE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+data = p.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+lines = data.split(b"\n")
+normalized = b"\n".join(line.rstrip(b" \t") for line in lines)
+if data.endswith(b"\n") and not normalized.endswith(b"\n"):
+    normalized += b"\n"
+p.write_bytes(normalized)
+PY_NORMALIZE
+
+NORMALIZED_PATCH="$WORKDIR/mount.rs.normalized.patch"
+python3 "$PATCH_PREPARER" "$PATCH_FILE" "$NORMALIZED_PATCH"
+echo "Checking patch against the normalized, clean pinned source..."
+# This patch intentionally contains zero-context hunks. Git requires the
+# explicit --unidiff-zero switch for such hunks; the source commit and SHA256
+# are pinned above, and all hunk line counts are validated before application.
+git apply --unidiff-zero --verbose --check "$NORMALIZED_PATCH"
 echo "Applying patch..."
-git apply --recount --verbose "$PATCH_FILE"
+git apply --unidiff-zero --verbose "$NORMALIZED_PATCH"
 
 # Apply rustfmt to the patched source before compiling. The pinned upstream
 # tree is clean; this formats the edited Rust file and prevents a formatting
